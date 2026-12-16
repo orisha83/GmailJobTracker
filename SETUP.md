@@ -213,6 +213,7 @@ Set these in `web/.env.local` (local) and in Vercel → Settings → Environment
 | `NOTIFY_MIN_INTERVAL_MINUTES` | — | `60` | Min minutes between digest emails |
 | `AI_THROTTLE_MS` | — | `300` | Delay between AI calls |
 | `CRON_SECRET` | ✅ | — | Bearer token protecting `/api/cron/poll` |
+| `DASHBOARD_PASSWORD` | ✅ in production | — | Password for the dashboard and its API. Unset = locked (local dev stays open). Changing it logs out every device |
 
 ## Customizing
 
@@ -261,6 +262,7 @@ the repair scripts above. Ask Claude to run it if you want a clean slate.
 |---|---|
 | `/api/health` lists `missingConfig` | That env var isn't set (or is empty) — set it and restart |
 | `401 Unauthorized` on `/api/cron/poll` | `Authorization: Bearer <CRON_SECRET>` header missing or mismatched |
+| Login page says no password is set up | Add `DASHBOARD_PASSWORD` in Vercel → Settings → Environment Variables, then redeploy |
 | "Google hasn't verified this app" | Expected (unverified app) — Advanced → Go to … (unsafe) |
 | `invalid_grant` on the dashboard / all API calls | The refresh token expired or was revoked. **Testing-mode OAuth apps expire refresh tokens after 7 days** — on the OAuth consent screen click **"Publish app"** (no verification needed for personal use), then redo the `/api/auth/google` flow and update `GOOGLE_REFRESH_TOKEN` locally + in Vercel |
 | `scanned: 0` every run | Your `SEARCH_QUERY` matches nothing, or `INGEST_START_DATE` is in the future |

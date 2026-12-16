@@ -158,24 +158,26 @@ Default implementation: `GeminiAnalyzer` (gemini-2.5-flash-lite, free tier, `res
 ## 5. API outline
 | Route | Method | Purpose | Auth |
 |---|---|---|---|
-| `/api/auth/google` | GET | Start OAuth | none (public) |
-| `/api/auth/callback` | GET | Store refresh token | OAuth state |
+| `/api/auth/google` | GET | Start OAuth | login cookie |
+| `/api/auth/callback` | GET | Show refresh token | login cookie |
+| `/api/login` | POST | Password → signed 90-day cookie | public |
 | `/api/cron/poll` | GET | Hourly ingestion | `CRON_SECRET` header |
 | `/api/admin/backfill` | POST | One-time per-message repair | `CRON_SECRET` header |
 | `/api/admin/reprocess` | POST | Re-classify cached emails (dry-run default) | `CRON_SECRET` header |
-| `/api/jobs` | GET | List tracked rows | session/local |
-| `/api/jobs/[messageId]` | PATCH | Update status (messageId, legacy threadId ok) | session/local |
-| `/api/rows` | POST | Add a manual update to a card (validated presets) | session/local |
-| `/api/rows/[row]` | PATCH | Hide/unhide or move one email (guarded by threadId + received) | session/local |
-| `/api/aliases` | GET/POST/DELETE | List / add / undo manual company merges | session/local |
+| `/api/jobs` | GET | List tracked rows | login cookie |
+| `/api/jobs/[messageId]` | PATCH | Update status (messageId, legacy threadId ok) | login cookie |
+| `/api/rows` | POST | Add a manual update to a card (validated presets) | login cookie |
+| `/api/rows/[row]` | PATCH | Hide/unhide or move one email (guarded by threadId + received) | login cookie |
+| `/api/aliases` | GET/POST/DELETE | List / add / undo manual company merges | login cookie |
 
 ## 6. Secrets / config (env)
-`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `SHEET_ID`, `GEMINI_API_KEY`, `CRON_SECRET`, `SEARCH_QUERY` (default bilingual), `TIMEZONE` (Asia/Jerusalem), `NOTIFY_EMAIL`, `SHEET_RAW_TAB` (default "Raw"), `SHEET_ALIASES_TAB` (default "Aliases").
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `SHEET_ID`, `GEMINI_API_KEY`, `CRON_SECRET`, `DASHBOARD_PASSWORD`, `SEARCH_QUERY` (default bilingual), `TIMEZONE` (Asia/Jerusalem), `NOTIFY_EMAIL`, `SHEET_RAW_TAB` (default "Raw"), `SHEET_ALIASES_TAB` (default "Aliases").
 
 ## 7. Key risks (carried from PRD/Stack)
 - Restricted Gmail scope → unverified app + test user.
 - Refresh token in env (single-user only).
 - Cron + admin routes must verify `CRON_SECRET`.
+- Everything else sits behind the login in `web/proxy.ts` (private by default; public paths are an explicit list).
 - Ingestion appends + marks processed only; never writes the Status column → no clobbering manual edits. Reprocess writes Status only where it still equals the old Step (i.e. never user-edited).
 - Dedup must stay per **message**: per-thread dedup silently drops interview invites that arrive as replies (the original "stuck on Applied" bug).
 - Gemini date parsing → pass `emailDate` + timezone so relative dates resolve.

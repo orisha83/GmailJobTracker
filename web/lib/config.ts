@@ -114,6 +114,8 @@ export const config = {
   },
   // Protects /api/cron/poll so only the scheduler can trigger ingestion.
   cronSecret: env("CRON_SECRET") ?? "",
+  // Password for the dashboard and its API (proxy.ts). Unset = locked in production.
+  dashboardPassword: env("DASHBOARD_PASSWORD") ?? "",
 } as const;
 
 export type ConfigKey =
@@ -124,7 +126,8 @@ export type ConfigKey =
   | "gemini.apiKey"
   | "anthropic.apiKey"
   | "ai.apiKey"
-  | "cronSecret";
+  | "cronSecret"
+  | "dashboardPassword";
 
 const RESOLVERS: Record<ConfigKey, () => string> = {
   "google.clientId": () => config.google.clientId,
@@ -136,6 +139,7 @@ const RESOLVERS: Record<ConfigKey, () => string> = {
   // The active provider's key (what actually matters for readiness).
   "ai.apiKey": () => (config.aiProvider === "gemini" ? config.gemini.apiKey : config.anthropic.apiKey),
   cronSecret: () => config.cronSecret,
+  dashboardPassword: () => config.dashboardPassword,
 };
 
 /** Throws if any required key is missing/empty. Call from routes, not at import. */

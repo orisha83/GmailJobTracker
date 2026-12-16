@@ -99,6 +99,11 @@ const SORTS: { key: SortKey; label: string }[] = [
   { key: "company", label: "Company A–Z" },
 ];
 
+/** Session expired (or the password changed) → back to the login screen. */
+function redirectIfLoggedOut(res: Response) {
+  if (res.status === 401) window.location.assign("/login");
+}
+
 export default function Dashboard() {
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [aliases, setAliases] = useState<Alias[]>([]);
@@ -118,6 +123,7 @@ export default function Dashboard() {
     setLoading(true);
     try {
       const res = await fetch("/api/jobs", { cache: "no-store" });
+      redirectIfLoggedOut(res);
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
       setJobs(data.jobs as Job[]);
@@ -188,6 +194,7 @@ export default function Dashboard() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+    redirectIfLoggedOut(res);
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
@@ -333,6 +340,7 @@ export default function Dashboard() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
+      redirectIfLoggedOut(res);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
     } catch {
       setError("Failed to update status — reloading.");

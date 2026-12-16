@@ -13,6 +13,7 @@ export function GET() {
     "sheets.spreadsheetId",
     "ai.apiKey",
     "cronSecret",
+    "dashboardPassword",
   ]);
 
   return NextResponse.json({
