@@ -429,3 +429,37 @@ describe("feedback surveys are not tracked", () => {
     expect(a?.is_relevant).not.toBe(false);
   });
 });
+
+describe("scheduling mail that opens with ack language (Helfy, Workiz)", () => {
+  it.each([
+    [
+      "Scheduling your Phone interview with Helfy",
+      "Hi Ori,\n\nThank you for your interest in Helfy\n\nWe'd like to invite you for your Phone interview.\n\nPlease visit the link below for more information regarding the interview and to select your interview time.",
+    ],
+    ["Let's Have a Chat / Workiz", "Thank you for your interest in Workiz. We'd like to invite you for a Phone interview."],
+    ["Next step", "Thank you for applying. Use the link to select a time."],
+  ])("%s → goes to the AI, not rule-Applied", (subject, body) => {
+    const m = msg({ subject, body });
+    expect(classifyHeuristically(m)).toBeNull();
+    expect(looksLikeInvitation(m)).toBe(true);
+  });
+});
+
+describe("'לצערנו' in ack boilerplate (G-Stat)", () => {
+  it("'can't get back to every candidate' is an ack, not a rejection", () => {
+    const a = classifyHeuristically(
+      msg({
+        subject: "קורות החיים שלך התקבלו בהצלחה",
+        body: 'חדשות טובות – קיבלנו את הקו"ח שלך!\nלצערנו אין לנו את האפשרות לחזור לכל מועמד באופן אישי, אך אם נמצא התאמה לאחת המשרות הפתוחות אצלנו\nניצור איתך קשר בקרוב!',
+      }),
+    );
+    expect(a?.category).toBe("Applied");
+  });
+
+  it.each(["לצערנו לא נוכל להמשיך איתך בתהליך", "לצערנו, בחרנו להתקדם עם מועמדים אחרים", "לצערנו אין לנו משרה מתאימה עבורך"])(
+    "%s → still a rejection",
+    (body) => {
+      expect(classifyHeuristically(msg({ subject: "עדכון", body }))?.category).toBe("Rejection");
+    },
+  );
+});
