@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { buildPositions, derivePositionState, type Job } from "./positions";
 
 /** Row builder. Auto rows always have status === step (like ingestion writes
@@ -387,4 +387,91 @@ it("back-to-back rejections stay on one closed card (Houzz reply quoting the rej
   ]);
   expect(ps).toHaveLength(2); // the closed process + the new application
   expect(ps.find((p) => p.status === "Rejected")?.rounds).toBe(3);
+});
+
+describe("interviews that already happened (Webbing, Blocks)", () => {
+  // 2026-12-29 13:38 in Jerusalem (UTC+2).
+  const NOW = new Date("2026-12-29T11:38:00.000Z");
+  afterEach(() => void vi.useRealTimers());
+  const at = () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  };
+  const webbing = [
+    job({ messageId: "a", received: "2026-12-15T10:16:12.000Z", category: "Invitation", step: "Talent Team chat" }),
+    job({ messageId: "b", received: "2026-12-28T06:40:18.000Z", category: "Invitation", step: "Interview" }),
+    job({
+      messageId: "c",
+      received: "2026-12-28T06:40:18.000Z",
+      category: "Invitation",
+      step: "Hiring manager interview",
+      interviewDateTime: "2026-12-28 10:00:00",
+      interviewer: "Yuley Eldar",
+    }),
+  ];
+
+  it("a past interview with no newer email → Awaiting feedback after that round", () => {
+    at();
+    const [p] = buildPositions(webbing);
+    expect(p.status).toBe("Awaiting feedback");
+    expect(p.category).toBe("Progress");
+    expect(p.awaitingAfter).toBe("Hiring manager interview");
+    expect(p.interviewPast).toBe(true);
+    expect(p.nextInterview).toBe("2026-12-28 10:00:00"); // still shown, as "Last:"
+  });
+
+  it("an interview under way still counts as next (within the hour after it starts)", () => {
+    at();
+    const [p] = buildPositions([
+      job({ category: "Invitation", step: "Onsite interview", interviewDateTime: "2026-12-29 13:00:00" }),
+    ]);
+    expect(p.interviewPast).toBe(false);
+    expect(p.status).toBe("Onsite interview");
+  });
+
+  it("an email after the interview (next round to schedule) wins over Awaiting feedback", () => {
+    at();
+    const [p] = buildPositions([
+      ...webbing,
+      job({ messageId: "d", received: "2026-12-29T09:00:00.000Z", category: "Invitation", step: "VP interview" }),
+    ]);
+    expect(p.status).toBe("VP interview");
+    expect(p.awaitingAfter).toBe("");
+  });
+
+  it("a later upcoming round shows as next, not Awaiting feedback", () => {
+    at();
+    const [p] = buildPositions([
+      ...webbing,
+      job({ messageId: "e", received: "2026-12-28T12:00:00.000Z", category: "Invitation", step: "CEO interview", interviewDateTime: "2027-01-04 10:00:00" }),
+    ]);
+    expect(p.status).toBe("CEO interview");
+    expect(p.interviewPast).toBe(false);
+  });
+
+  it("a rejection still beats Awaiting feedback", () => {
+    at();
+    const [p] = buildPositions([
+      ...webbing,
+      job({ messageId: "f", received: "2026-12-29T08:00:00.000Z", category: "Rejection", step: "Rejected" }),
+    ]);
+    expect(p.status).toBe("Rejected");
+  });
+
+  it("same-second emails: the one with the interview time names the round", () => {
+    at();
+    const [p] = buildPositions(webbing.map((j) => (j.messageId === "c" ? { ...j, interviewDateTime: "2027-01-01 10:00:00" } : j)));
+    expect(p.status).toBe("Hiring manager interview");
+  });
+
+  it("past interviews sort after upcoming ones", async () => {
+    at();
+    const { sortPositions } = await import("./positions");
+    const ps = buildPositions([
+      ...webbing,
+      job({ messageId: "g", company: "Guesty", companyKey: "guesty", category: "Invitation", step: "Hiring manager interview", interviewDateTime: "2026-12-29 14:00:00" }),
+    ]);
+    expect(sortPositions(ps, "interview").map((p) => p.company)).toEqual(["Guesty", "Acme"]);
+    expect(sortPositions(ps, "status").map((p) => p.company)).toEqual(["Guesty", "Acme"]);
+  });
 });

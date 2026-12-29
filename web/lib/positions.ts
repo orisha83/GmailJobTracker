@@ -67,7 +67,13 @@ export interface Position {
   statusDate: string; // when the status-backing email/update arrived
   summary: string;
   lastUpdate: string;
+  /** Earliest upcoming interview; if none, the most recent past one. */
   nextInterview: string;
+  /** nextInterview has already happened (shown muted, never as "next"). */
+  interviewPast: boolean;
+  /** Set when the last interview is over and nothing newer arrived: the round
+   *  that happened, e.g. "Hiring manager interview". Status is "Awaiting feedback". */
+  awaitingAfter: string;
   rounds: number;
   stale: boolean;
   latestThreadId: string;
@@ -143,8 +149,10 @@ export function wallClockMs(s: string): number {
   return p ? Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi) : NaN;
 }
 
-/** "Now" expressed in DISPLAY_TZ wall-clock, in the same UTC-as-frame units as wallClockMs. */
-export function nowWallClockMs(): number {
+/** A real instant (e.g. an email's received time) as DISPLAY_TZ wall-clock, in
+ *  the same UTC-as-frame units as wallClockMs. NaN for an unparseable date. */
+export function toWallClockMs(date: Date): number {
+  if (isNaN(date.getTime())) return NaN;
   const p = new Intl.DateTimeFormat("en-CA", {
     timeZone: DISPLAY_TZ,
     year: "numeric",
@@ -153,31 +161,58 @@ export function nowWallClockMs(): number {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
-  }).formatToParts(new Date());
+  }).formatToParts(date);
   const g = (t: string) => +(p.find((x) => x.type === t)?.value ?? "0");
   return Date.UTC(g("year"), g("month") - 1, g("day"), g("hour") === 24 ? 0 : g("hour"), g("minute"));
+}
+
+/** "Now" expressed in DISPLAY_TZ wall-clock, in the same UTC-as-frame units as wallClockMs. */
+export function nowWallClockMs(): number {
+  return toWallClockMs(new Date());
+}
+
+// An interview that has started is still the "next" one until it is likely over.
+const INTERVIEW_IN_PROGRESS_MS = 60 * 60 * 1000;
+
+/** Is this interview time still ahead (or under way)? False for "" / unparseable. */
+export function isUpcoming(s: string, now = nowWallClockMs()): boolean {
+  const t = wallClockMs(s);
+  return !isNaN(t) && t + INTERVIEW_IN_PROGRESS_MS > now;
 }
 
 /** Earliest upcoming interview time across the rows, or "" if none upcoming. */
 function earliestUpcoming(jobs: Job[]): string {
   const now = nowWallClockMs();
   const upcoming = jobs
-    .map((j) => ({ s: j.interviewDateTime, t: wallClockMs(j.interviewDateTime) }))
-    .filter((x) => !isNaN(x.t) && x.t >= now)
-    .sort((a, b) => a.t - b.t);
-  return upcoming[0]?.s ?? "";
+    .filter((j) => isUpcoming(j.interviewDateTime, now))
+    .sort((a, b) => wallClockMs(a.interviewDateTime) - wallClockMs(b.interviewDateTime));
+  return upcoming[0]?.interviewDateTime ?? "";
+}
+
+/** The most recent interview that is already over, with the row that set it
+ *  (latest-received wins when several emails name the same time). */
+function lastPastInterview(jobs: Job[]): Job | undefined {
+  const now = nowWallClockMs();
+  return jobs
+    .filter((j) => !isNaN(wallClockMs(j.interviewDateTime)) && !isUpcoming(j.interviewDateTime, now))
+    .sort(
+      (a, b) =>
+        wallClockMs(b.interviewDateTime) - wallClockMs(a.interviewDateTime) ||
+        (b.received || "").localeCompare(a.received || ""),
+    )[0];
 }
 
 /** Displayed interview: earliest upcoming, else the most recent past one. */
 export function pickInterview(jobs: Job[]): string {
-  const up = earliestUpcoming(jobs);
-  if (up) return up;
-  const past = jobs
-    .map((j) => ({ s: j.interviewDateTime, t: wallClockMs(j.interviewDateTime) }))
-    .filter((x) => !isNaN(x.t))
-    .sort((a, b) => b.t - a.t);
-  return past[0]?.s ?? "";
+  return earliestUpcoming(jobs) || lastPastInterview(jobs)?.interviewDateTime || "";
 }
+
+/** Newest first. Two emails in the same second (an invite + its calendar
+ *  confirmation) → the one carrying an interview time wins, since it names the
+ *  real round ("Hiring manager interview" over a generic "Interview"). */
+const newestFirst = (a: Job, b: Job) =>
+  (b.received || "").localeCompare(a.received || "") ||
+  Number(!!b.interviewDateTime) - Number(!!a.interviewDateTime);
 
 // Interview stage: the company asked for something (Invitation) or the
 // candidate cleared a step and is waiting on them (Progress).
@@ -216,8 +251,10 @@ export function derivePositionState(jobs: Job[]): {
   category: string;
   statusSource: "manual" | "derived";
   statusDate: string;
+  /** See Position.awaitingAfter. */
+  awaitingAfter?: string;
 } {
-  const byRecent = [...jobs].sort((a, b) => (b.received || "").localeCompare(a.received || ""));
+  const byRecent = [...jobs].sort(newestFirst);
   const latest = byRecent[0];
 
   const terminal = byRecent.find(isRejectedEvent);
@@ -256,6 +293,18 @@ export function derivePositionState(jobs: Job[]): {
   }
 
   const stage = byRecent.find((j) => isInterviewStage(j.category));
+  // The last interview is over and no email has arrived since → the ball is
+  // in the company's court, whatever the invitation said.
+  const past = earliestUpcoming(jobs) ? undefined : lastPastInterview(jobs);
+  if (stage && past && toWallClockMs(new Date(stage.received)) <= wallClockMs(past.interviewDateTime)) {
+    return {
+      status: "Awaiting feedback",
+      category: "Progress",
+      statusSource: "derived",
+      statusDate: past.received,
+      awaitingAfter: past.step || "Interview",
+    };
+  }
   if (stage) {
     const progress = norm(stage.category) === "progress";
     return {
@@ -294,7 +343,7 @@ export function makePosition(
     mergedFrom: [],
   },
 ): Position {
-  const byRecent = [...jobs].sort((a, b) => (b.received || "").localeCompare(a.received || ""));
+  const byRecent = [...jobs].sort(newestFirst);
   const latest = byRecent[0];
   const lastUpdate = latest?.received || "";
   const nextInterview = pickInterview(jobs);
@@ -312,6 +361,8 @@ export function makePosition(
     summary: latest?.summary || "",
     lastUpdate,
     nextInterview,
+    interviewPast: !!nextInterview && !isUpcoming(nextInterview),
+    awaitingAfter: derived.awaitingAfter ?? "",
     rounds: jobs.length,
     stale: false,
     latestThreadId: latest?.threadId || "",
@@ -466,12 +517,16 @@ export function buildPositions(allJobs: Job[], aliasList: Alias[] = []): Positio
   }
 
   // Soonest interview first, then most recent activity.
-  return positions.sort((a, b) => {
-    const ai = a.nextInterview ? wallClockMs(a.nextInterview) : Infinity;
-    const bi = b.nextInterview ? wallClockMs(b.nextInterview) : Infinity;
-    if (ai !== bi) return ai - bi;
-    return (b.lastUpdate || "").localeCompare(a.lastUpdate || "");
-  });
+  return positions.sort(byNextInterview);
+}
+
+/** Upcoming interviews soonest first; past/no interview after, latest activity first. */
+function byNextInterview(a: Position, b: Position): number {
+  const at = (p: Position) => (p.nextInterview && !p.interviewPast ? wallClockMs(p.nextInterview) : Infinity);
+  const ai = at(a);
+  const bi = at(b);
+  if (ai !== bi) return ai - bi;
+  return (b.lastUpdate || "").localeCompare(a.lastUpdate || "");
 }
 
 export type SortKey = "status" | "interview" | "recent" | "company";
@@ -484,7 +539,7 @@ export type SortKey = "status" | "interview" | "recent" | "company";
 export function stageRank(p: Position): number {
   if (isTerminal(p) && norm(p.category) !== "offer") return 5;
   if (norm(p.category) === "offer") return 0;
-  if (p.nextInterview && wallClockMs(p.nextInterview) >= nowWallClockMs()) return 1;
+  if (p.nextInterview && !p.interviewPast) return 1;
   if (isInterviewStage(p.category) || norm(p.status) === "interviewing") return 2;
   if (norm(p.category) === "applied") return 3;
   return 4;
@@ -504,10 +559,5 @@ export function sortPositions(list: Position[], by: SortKey): Position[] {
   if (by === "company") return arr.sort((a, b) => a.company.localeCompare(b.company));
   if (by === "recent")
     return arr.sort((a, b) => (b.lastUpdate || "").localeCompare(a.lastUpdate || ""));
-  return arr.sort((a, b) => {
-    const ai = a.nextInterview ? wallClockMs(a.nextInterview) : Infinity;
-    const bi = b.nextInterview ? wallClockMs(b.nextInterview) : Infinity;
-    if (ai !== bi) return ai - bi;
-    return (b.lastUpdate || "").localeCompare(a.lastUpdate || "");
-  });
+  return arr.sort(byNextInterview);
 }

@@ -62,6 +62,7 @@ const pad2 = (n: number) => String(n).padStart(2, "0");
  *  time (1h default), with the company/role as title and the apply link in details.
  *  ctz pins the wall-clock numerals to the candidate's zone. null if no time. */
 function calendarUrl(p: Position): string | null {
+  if (p.interviewPast) return null;
   const t = wallClockParts(p.nextInterview);
   if (!t) return null;
   const start = `${t.y}${pad2(t.mo)}${pad2(t.d)}T${pad2(t.h)}${pad2(t.mi)}00`;
@@ -559,7 +560,7 @@ export default function Dashboard() {
                 <MergedChips aliases={p.mergedFrom} disabled={merging} onUnmerge={unmerge} />
                 <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-600">
                   {p.nextInterview && (
-                    <span className="text-violet-700">
+                    <span className={p.interviewPast ? "text-slate-400" : "text-violet-700"}>
                       📅 <NextInterview position={p} />
                     </span>
                   )}
@@ -696,6 +697,8 @@ function Interviewer({ position }: { position: Position }) {
 function NextInterview({ position }: { position: Position }) {
   const url = calendarUrl(position);
   const label = fmtInterview(position.nextInterview);
+  // A past interview is history, not "next": muted, labelled, no calendar link.
+  if (position.interviewPast) return <span className="text-slate-400">Last: {label}</span>;
   if (!url) return <>{label}</>;
   return (
     <a
@@ -719,8 +722,12 @@ function StatusBadge({ status, category }: { status: string; category: string })
   );
 }
 
-/** When the status-backing event happened ("since Oct 6"). */
+/** When the status-backing event happened ("since Oct 6"), or — while awaiting
+ *  feedback — which round it follows ("after Hiring manager interview"). */
 function StatusDate({ position }: { position: Position }) {
+  if (position.awaitingAfter) {
+    return <div className="mt-1 text-xs text-slate-500">after {position.awaitingAfter}</div>;
+  }
   if (!position.statusDate) return null;
   return <div className="mt-1 text-xs text-slate-400">since {fmtDay(position.statusDate)}</div>;
 }
