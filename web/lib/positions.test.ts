@@ -399,7 +399,8 @@ describe("interviews that already happened (Webbing, Blocks)", () => {
   };
   const webbing = [
     job({ messageId: "a", received: "2026-12-15T10:16:12.000Z", category: "Invitation", step: "Talent Team chat" }),
-    job({ messageId: "b", received: "2026-12-28T06:40:18.000Z", category: "Invitation", step: "Interview" }),
+    // The generic twin of the confirmation — same second, and (via its invite) the same time.
+    job({ messageId: "b", received: "2026-12-28T06:40:18.000Z", category: "Invitation", step: "Interview", interviewDateTime: "2026-12-28 10:00:00" }),
     job({
       messageId: "c",
       received: "2026-12-28T06:40:18.000Z",
@@ -473,5 +474,73 @@ describe("interviews that already happened (Webbing, Blocks)", () => {
     ]);
     expect(sortPositions(ps, "interview").map((p) => p.company)).toEqual(["Guesty", "Acme"]);
     expect(sortPositions(ps, "status").map((p) => p.company)).toEqual(["Guesty", "Acme"]);
+  });
+});
+
+describe("cancelled interviews", () => {
+  const NOW = new Date("2026-12-29T11:38:00.000Z");
+  afterEach(() => void vi.useRealTimers());
+  const at = () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  };
+  const invite = job({
+    messageId: "i",
+    received: "2026-12-20T09:00:00.000Z",
+    category: "Invitation",
+    step: "Phone interview",
+    interviewDateTime: "2027-01-05T10:00:00",
+  });
+  const cancel = (p: Partial<Job> = {}) =>
+    job({ messageId: "c", received: "2026-12-22T09:00:00.000Z", category: "Other", step: "Interview canceled", ...p });
+
+  it("a cancellation naming the slot clears it; card says Interview canceled", () => {
+    at();
+    const [p] = buildPositions([invite, cancel({ interviewDateTime: "2027-01-05T10:00:00" })]);
+    expect(p.nextInterview).toBe("");
+    expect(p.status).toBe("Interview canceled");
+  });
+
+  it("a cancellation naming no time clears every slot still ahead (Pango, Tavily)", () => {
+    at();
+    const [p] = buildPositions([invite, cancel()]);
+    expect(p.nextInterview).toBe("");
+    expect(p.status).toBe("Interview canceled");
+  });
+
+  it("a reschedule after the cancellation stands (Webbing)", () => {
+    at();
+    const [p] = buildPositions([
+      invite,
+      cancel({ interviewDateTime: "2027-01-05T10:00:00" }),
+      job({ messageId: "r", received: "2026-12-22T09:01:00.000Z", category: "Invitation", step: "Phone interview", interviewDateTime: "2027-01-07T12:00:00" }),
+    ]);
+    expect(p.nextInterview).toBe("2027-01-07T12:00:00");
+    expect(p.status).toBe("Phone interview");
+  });
+
+  it("cancelling one round keeps an interview that already happened", () => {
+    at();
+    const [p] = buildPositions([
+      job({ messageId: "h", received: "2026-12-01T09:00:00.000Z", category: "Invitation", step: "HR screen", interviewDateTime: "2026-12-03T10:00:00" }),
+      invite,
+      cancel({ interviewDateTime: "2027-01-05T10:00:00" }),
+    ]);
+    expect(p.nextInterview).toBe("2026-12-03T10:00:00");
+    expect(p.interviewPast).toBe(true);
+    expect(p.status).toBe("Interview canceled");
+  });
+
+  it("a cancellation that only names another slot leaves this one", () => {
+    at();
+    const [p] = buildPositions([invite, cancel({ interviewDateTime: "2027-01-02T09:00:00" })]);
+    expect(p.nextInterview).toBe("2027-01-05T10:00:00");
+    expect(p.status).toBe("Phone interview");
+  });
+
+  it("a rejection is never read as a cancellation", async () => {
+    const { isCancellation } = await import("./positions");
+    expect(isCancellation({ category: "Rejection", step: "Interview cancelled" })).toBe(false);
+    expect(isCancellation({ category: "Other", step: "Interview cancelled" })).toBe(true);
   });
 });

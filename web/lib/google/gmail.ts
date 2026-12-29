@@ -5,6 +5,8 @@
 import { google, type gmail_v1 } from "googleapis";
 import type { OAuth2Client } from "google-auth-library";
 import { htmlToText, toPlainText } from "@/lib/html";
+import { calendarNote, parseIcs, type CalendarInvite } from "@/lib/calendar";
+import { config } from "@/lib/config";
 
 export interface FetchedMessage {
   id: string;
@@ -24,6 +26,9 @@ export interface FetchedMessage {
   /** Recipient addresses (To + Cc), lowercased — used to match the candidate's
    *  SENT mail to a tracked company. Optional: inbound code never needs it. */
   to?: string[];
+  /** The attached calendar invite (.ics), if any. Its summary is also the
+   *  first line of `body`, so the AI and the Raw cache see it. */
+  calendar?: CalendarInvite;
   /** True if this is one of our own digest emails (carries the X-Job-Tracker
    *  header) — never treat it as job mail, else we'd loop on our own alerts. */
   isSelfNotification: boolean;
@@ -194,6 +199,51 @@ function extractLinks(payload?: gmail_v1.Schema$MessagePart): string[] {
   return [...out];
 }
 
+// Real invites are a few KB; anything far larger isn't worth a download.
+const MAX_ICS_BYTES = 200_000;
+
+/** The first calendar part (text/calendar preferred over an .ics attachment). */
+function findCalendarPart(
+  payload: gmail_v1.Schema$MessagePart | undefined,
+): gmail_v1.Schema$MessagePart | null {
+  const all: gmail_v1.Schema$MessagePart[] = [];
+  const walk = (p?: gmail_v1.Schema$MessagePart) => {
+    if (!p) return;
+    all.push(p);
+    p.parts?.forEach(walk);
+  };
+  walk(payload);
+  const isCal = (p: gmail_v1.Schema$MessagePart) =>
+    /^(text\/calendar|application\/ics)$/i.test(p.mimeType ?? "") || /\.ics$/i.test(p.filename ?? "");
+  return all.find((p) => isCal(p) && /calendar/i.test(p.mimeType ?? "")) ?? all.find(isCal) ?? null;
+}
+
+/** Reads and parses the invite. Never throws: a broken invite must not cost the email. */
+async function readCalendar(
+  gmail: gmail_v1.Gmail,
+  messageId: string,
+  payload: gmail_v1.Schema$MessagePart | undefined,
+): Promise<CalendarInvite | undefined> {
+  const part = findCalendarPart(payload);
+  if (!part?.body || (part.body.size ?? 0) > MAX_ICS_BYTES) return undefined;
+  try {
+    let data = part.body.data ?? "";
+    if (!data && part.body.attachmentId) {
+      const res = await gmail.users.messages.attachments.get({
+        userId: "me",
+        messageId,
+        id: part.body.attachmentId,
+      });
+      data = res.data.data ?? "";
+    }
+    if (!data) return undefined;
+    return parseIcs(Buffer.from(data, "base64url").toString("utf-8"), config.ingest.timezone) ?? undefined;
+  } catch (err) {
+    console.error(`Calendar invite unreadable on ${messageId}:`, err);
+    return undefined;
+  }
+}
+
 /** Fetches one message and extracts the fields we analyze. */
 export async function fetchMessage(
   auth: OAuth2Client,
@@ -228,11 +278,16 @@ export async function fetchMessage(
     headers.find((h) => h.name?.toLowerCase() === NOTIFICATION_HEADER.toLowerCase())?.value ===
     NOTIFICATION_HEADER_VALUE;
 
+  const calendar = await readCalendar(gmail, id, msg.payload);
+  const text = extractBody(msg.payload);
+
   return {
     id,
     threadId: msg.threadId ?? "",
     subject,
-    body: extractBody(msg.payload),
+    // First, so body truncation (Raw cache, AI input) can never drop it.
+    body: calendar ? `${calendarNote(calendar, config.ingest.timezone)}\n\n${text}` : text,
+    calendar,
     date,
     senderName,
     senderDomain,

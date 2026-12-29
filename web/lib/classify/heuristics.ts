@@ -10,6 +10,7 @@
 import type { Analysis } from "@/lib/ai/analyzer";
 import type { FetchedMessage } from "@/lib/google/gmail";
 import { domainCompanyName } from "@/lib/company";
+import { CALENDAR_NOTE_PREFIX } from "@/lib/calendar";
 
 const ACK_RE =
   /(thank you for applying|thanks for applying|thank you for your (?:interest|application)|we(?:'ve| have| ?)? ?(?:got it|received your (?:application|cv|resume))|application (?:has been )?received|received your application|we are reviewing your application|under review|תודה על (?:הגשת|פנייתך|התעניינות|הגשתך)|קיבלנו את (?:מועמדות|פנייתך|קורות)|מועמדות[ךn]? התקבלה|קורות החיים שלך (?:התקבלו|נקלטו)|קיבלנו את הקו"ח)/i;
@@ -58,9 +59,16 @@ const APPLICATION_STATUS_RE =
  *  Playtika's and Cloudinary's rejections slipped through as noise. */
 export const textOf = (msg: Pick<FetchedMessage, "subject" | "body">) => `${msg.subject}\n${msg.body}`.replace(/[’‘ʼ`´]/g, "'");
 
+/** Carries a calendar invite (see lib/calendar.ts) — always the AI's call:
+ *  a cancellation saying "unfortunately" is not a rejection, and an invite
+ *  opening with "thank you for your interest" is not an acknowledgement. */
+const hasCalendarInvite = (msg: Pick<FetchedMessage, "body">) =>
+  (msg.body || "").startsWith(CALENDAR_NOTE_PREFIX);
+
 export function looksLikeInvitation(msg: FetchedMessage): boolean {
   const text = textOf(msg);
   return (
+    hasCalendarInvite(msg) ||
     INVITATION_RE.test(text) ||
     INTERVIEW_SIGNAL_RE.test(text) ||
     APPLICATION_STATUS_RE.test(text)
@@ -237,6 +245,7 @@ function extractRole(subject: string): string {
 
 /** Confident ack/rejection → Analysis; otherwise null (route to AI). */
 export function classifyHeuristically(msg: FetchedMessage): Analysis | null {
+  if (hasCalendarInvite(msg)) return null;
   const text = textOf(msg);
 
   const base = {

@@ -31,6 +31,7 @@ import { getAnalyzer } from "@/lib/ai";
 import { classifyHeuristically, looksLikeInvitation } from "@/lib/classify/heuristics";
 import { knownCompanies, snapToKnown } from "@/lib/company";
 import { collectSentSubmissions } from "@/lib/ingest/sent";
+import { applyCalendar } from "@/lib/calendar";
 
 export interface PollResult {
   scanned: number; // messages handled this run (rule + ai)
@@ -172,6 +173,8 @@ export async function runPoll(analyzer: EmailAnalyzer = getAnalyzer()): Promise<
       analysis = guardOfferDowngrade(analysis, `${message.subject}\n${message.body}`);
       analysis = stripSelfInterviewer(analysis, config.ingest.candidateName);
     }
+    // The attached invite is the authority on when (and whether) it happens.
+    analysis = applyCalendar(analysis, message.calendar);
 
     result.scanned++;
 
@@ -207,15 +210,17 @@ export async function runPoll(analyzer: EmailAnalyzer = getAnalyzer()): Promise<
         interviewer: analysis.interviewer_name ?? "",
         messageId,
       });
-      // Interviews and offers are action-worthy → bundle into the digest.
-      if (analysis.category === "Invitation" || analysis.category === "Offer") {
+      const cancelled = !!message.calendar?.cancelled && analysis.category !== "Rejection";
+      // Interviews, offers and cancellations are action-worthy → bundle into the digest.
+      if (analysis.category === "Invitation" || analysis.category === "Offer" || cancelled) {
         alerts.push({
           company,
           companyKey,
           role: analysis.role,
           step: analysis.step,
           category: analysis.category,
-          interviewDateTime: analysis.interview_datetime ?? "",
+          // A cancelled slot is not "Interview scheduled for …" in the digest.
+          interviewDateTime: cancelled ? "" : (analysis.interview_datetime ?? ""),
           summary: analysis.summary,
           received: message.date,
           threadId,

@@ -163,6 +163,7 @@ Default implementation: `GeminiAnalyzer` (gemini-2.5-flash-lite, free tier, `res
 | `/api/login` | POST | Password → signed 90-day cookie | public |
 | `/api/cron/poll` | GET | Hourly ingestion | `CRON_SECRET` header |
 | `/api/admin/backfill` | POST | One-time per-message repair | `CRON_SECRET` header |
+| `/api/admin/calendar` | POST | Apply attached .ics invites (time, cancellations) to existing rows; dry-run default | `CRON_SECRET` header |
 | `/api/admin/reprocess` | POST | Re-classify cached emails (dry-run default) | `CRON_SECRET` header |
 | `/api/jobs` | GET | List tracked rows | login cookie |
 | `/api/jobs/[messageId]` | PATCH | Update status (messageId, legacy threadId ok) | login cookie |

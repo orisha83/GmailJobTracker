@@ -189,8 +189,15 @@ function earliestUpcoming(jobs: Job[]): string {
   return upcoming[0]?.interviewDateTime ?? "";
 }
 
+// Labels that name no round — the model's fallback when the email didn't say.
+const GENERIC_STEP_RE = /^(?:interview|interview scheduled|interview confirmation|update)$/i;
+
+/** How well a row names its round: an interview time, then a specific label. */
+const specificity = (j: Job) =>
+  (j.interviewDateTime ? 2 : 0) + (GENERIC_STEP_RE.test((j.step || "").trim()) ? 0 : 1);
+
 /** The most recent interview that is already over, with the row that set it
- *  (latest-received wins when several emails name the same time). */
+ *  (latest-received, then the most specific label, wins on the same time). */
 function lastPastInterview(jobs: Job[]): Job | undefined {
   const now = nowWallClockMs();
   return jobs
@@ -198,7 +205,8 @@ function lastPastInterview(jobs: Job[]): Job | undefined {
     .sort(
       (a, b) =>
         wallClockMs(b.interviewDateTime) - wallClockMs(a.interviewDateTime) ||
-        (b.received || "").localeCompare(a.received || ""),
+        (b.received || "").localeCompare(a.received || "") ||
+        specificity(b) - specificity(a),
     )[0];
 }
 
@@ -208,11 +216,10 @@ export function pickInterview(jobs: Job[]): string {
 }
 
 /** Newest first. Two emails in the same second (an invite + its calendar
- *  confirmation) → the one carrying an interview time wins, since it names the
- *  real round ("Hiring manager interview" over a generic "Interview"). */
+ *  confirmation) → the more specific one wins: it names the real round
+ *  ("Hiring manager interview" over a generic "Interview"). */
 const newestFirst = (a: Job, b: Job) =>
-  (b.received || "").localeCompare(a.received || "") ||
-  Number(!!b.interviewDateTime) - Number(!!a.interviewDateTime);
+  (b.received || "").localeCompare(a.received || "") || specificity(b) - specificity(a);
 
 // Interview stage: the company asked for something (Invitation) or the
 // candidate cleared a step and is waiting on them (Progress).
@@ -224,6 +231,34 @@ const REJECTED_STATUS = new Set(["rejected", "withdrawn", "archived"]);
 // activity begins a fresh one. Offer is deliberately NOT a boundary.
 export const isRejectedEvent = (j: { category: string; status: string }) =>
   norm(j.category) === "rejection" || REJECTED_STATUS.has(norm(j.status));
+
+/** "Interview canceled" (from the invite or the AI) — not a rejection. */
+export const isCancellation = (j: { category: string; step: string }) =>
+  norm(j.category) !== "rejection" && /cancel/i.test(j.step || "");
+
+/**
+ * Interview times that still stand. A cancellation voids the time it names, or
+ * — when it names none — every time that was still ahead when it arrived. A
+ * cancellation's own time is the cancelled slot, never an interview. An
+ * invitation received AFTER the cancellation (a reschedule) stands.
+ */
+function withLiveTimes(jobs: Job[]): Job[] {
+  const cancels = jobs.filter(isCancellation);
+  if (cancels.length === 0) return jobs;
+  return jobs.map((j) => {
+    if (!j.interviewDateTime) return j;
+    if (isCancellation(j)) return { ...j, interviewDateTime: "" };
+    const t = wallClockMs(j.interviewDateTime);
+    const voided = cancels.some(
+      (c) =>
+        (c.received || "") > (j.received || "") &&
+        (c.interviewDateTime
+          ? wallClockMs(c.interviewDateTime) === t
+          : t > toWallClockMs(new Date(c.received))),
+    );
+    return voided ? { ...j, interviewDateTime: "" } : j;
+  });
+}
 
 const OVERRIDE_SET = new Set<string>(OVERRIDE_STATUSES.map((s) => s.toLowerCase()));
 // Ingestion always initializes status = step and never rewrites it, so a row
@@ -254,6 +289,7 @@ export function derivePositionState(jobs: Job[]): {
   /** See Position.awaitingAfter. */
   awaitingAfter?: string;
 } {
+  jobs = withLiveTimes(jobs);
   const byRecent = [...jobs].sort(newestFirst);
   const latest = byRecent[0];
 
@@ -293,6 +329,16 @@ export function derivePositionState(jobs: Job[]): {
   }
 
   const stage = byRecent.find((j) => isInterviewStage(j.category));
+  // Cancelled after the last invitation, and nothing rescheduled.
+  const cancel = byRecent.find(isCancellation);
+  if (cancel && !earliestUpcoming(jobs) && (!stage || newestFirst(cancel, stage) < 0)) {
+    return {
+      status: cancel.step || "Interview canceled",
+      category: "Other",
+      statusSource: "derived",
+      statusDate: cancel.received,
+    };
+  }
   // The last interview is over and no email has arrived since → the ball is
   // in the company's court, whatever the invitation said.
   const past = earliestUpcoming(jobs) ? undefined : lastPastInterview(jobs);
@@ -346,7 +392,8 @@ export function makePosition(
   const byRecent = [...jobs].sort(newestFirst);
   const latest = byRecent[0];
   const lastUpdate = latest?.received || "";
-  const nextInterview = pickInterview(jobs);
+  const live = withLiveTimes(jobs); // cancelled slots never show as interviews
+  const nextInterview = pickInterview(live);
   const derived = derivePositionState(jobs);
   const pos: Position = {
     // Include the latest thread id so two segments of one company (e.g.
@@ -371,7 +418,7 @@ export function makePosition(
     // Prefer the interviewer named on the upcoming interview's email; else the most recent.
     interviewer:
       (nextInterview &&
-        jobs.find((j) => j.interviewDateTime === nextInterview && j.interviewer)?.interviewer) ||
+        live.find((j) => j.interviewDateTime === nextInterview && j.interviewer)?.interviewer) ||
       byRecent.find((j) => j.interviewer)?.interviewer ||
       "",
     ...group,
